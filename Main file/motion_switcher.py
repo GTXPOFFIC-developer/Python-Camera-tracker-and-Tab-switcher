@@ -167,6 +167,23 @@ def find_window_hwnd(partial_title: str) -> Optional[int]:
     return None
 
 
+def switch_to_desktop_of(hwnd: int) -> bool:
+    try:
+        from pyvda import AppView, VirtualDesktop
+        view = AppView(hwnd=hwnd)
+        cur = VirtualDesktop.current()
+        if view.desktop.number != cur.number:
+            log_info(f"Window on desktop {view.desktop.number}, switching to it")
+            VirtualDesktop(view.desktop.number).go()
+            time.sleep(0.2)
+            return True
+    except ImportError:
+        pass
+    except Exception as e:
+        log_warn(f"Desktop switch failed: {e}")
+    return False
+
+
 def hwnd_is_valid(hwnd: Optional[int]) -> bool:
     if hwnd is None:
         return False
@@ -379,18 +396,50 @@ def switch_to(ref: WindowRef, label: str) -> bool:
 
 
 # ---------------------------------------------------------------------------
-# Interactive window picker
+# Interactive window picker (grouped by virtual desktop)
 # ---------------------------------------------------------------------------
+def get_windows_by_desktop() -> dict[int, list[tuple[int, str]]]:
+    try:
+        from pyvda import AppView, VirtualDesktop
+        cur_desktop = VirtualDesktop.current().number
+        windows = list_visible_windows()
+        groups: dict[int, list[tuple[int, str]]] = {}
+        for hwnd, title in windows:
+            try:
+                view = AppView(hwnd=hwnd)
+                dnum = view.desktop.number
+            except Exception:
+                dnum = cur_desktop
+            groups.setdefault(dnum, []).append((hwnd, title))
+        return dict(sorted(groups.items()))
+    except ImportError:
+        windows = list_visible_windows()
+        return {1: windows}
+
+
+def _build_windows_list(groups: dict[int, list[tuple[int, str]]]) -> list[tuple[int, str]]:
+    flat: list[tuple[int, str]] = []
+    for dnum in sorted(groups):
+        for item in groups[dnum]:
+            flat.append(item)
+    return flat
+
+
 def select_windows(gaming_ref: WindowRef, study_ref: WindowRef) -> None:
-    windows = list_visible_windows()
+    groups = get_windows_by_desktop()
+    windows = _build_windows_list(groups)
     if not windows:
         log_err("No visible windows found.")
         sys.exit(1)
 
-    print("\n=== Open windows ===")
-    for i, (hwnd, title) in enumerate(windows):
-        print(f"[{i}] {title}")
-    print(f"[*] Default gaming = {GAMING_WINDOW_TITLE}")
+    print("\n=== Open windows (by virtual desktop) ===")
+    idx = 0
+    for dnum in sorted(groups):
+        print(f"  --- Desktop {dnum} ---")
+        for hwnd, title in groups[dnum]:
+            print(f"  [{idx}] {title}")
+            idx += 1
+    print(f"\n[*] Default gaming = {GAMING_WINDOW_TITLE}")
     print(f"[*] Default study  = {STUDY_WINDOW_TITLE}")
 
     def pick(prompt: str, default: str) -> int:
@@ -429,6 +478,10 @@ def select_windows(gaming_ref: WindowRef, study_ref: WindowRef) -> None:
 
     log_info(f"gaming = {gaming_ref.title}")
     log_info(f"study  = {study_ref.title}")
+
+
+
+
 
 
 # ---------------------------------------------------------------------------
@@ -514,7 +567,10 @@ def main() -> None:
     fps = 0.0
     prev_t = time.time()
 
-    log_info("Running. Press 'q' to quit.")
+    last_window_scan = 0.0
+    last_known_windows: set[int] = set(hwnd for hwnd, _ in list_visible_windows())
+
+    log_info("Running. Press 'q' to quit, 'r' to re-select windows.")
     log_info(f"States: {STATE_SAFE} -> {STATE_ALERT}")
     log_info(f"Manual gaming switch detected (no AUTO return).")
 
@@ -567,6 +623,7 @@ def main() -> None:
                 state = STATE_ALERT
                 if can_switch:
                     log_info("Attempting to switch to STUDY...")
+                    switch_to_desktop_of(study_ref.hwnd)
                     if switch_to(study_ref, "STUDY"):
                         last_switch = now
                 clear_since = None
@@ -597,13 +654,37 @@ def main() -> None:
 
         can_switch = (now - last_switch) >= SWITCH_COOLDOWN
 
+        if now - last_window_scan > 3.0:
+            last_window_scan = now
+            current_windows = list_visible_windows()
+            current_hwnds = set(hwnd for hwnd, _ in current_windows)
+            new_hwnds = current_hwnds - last_known_windows
+            if new_hwnds:
+                for hwnd in new_hwnds:
+                    try:
+                        title = win32gui.GetWindowText(hwnd)
+                        if title.strip():
+                            log_info(f"New window detected: {title}")
+                    except Exception:
+                        pass
+            last_known_windows = current_hwnds
+
         try:
             cv2.imshow("Motion Switcher", frame)
         except Exception as e:
             log_warn(f"imshow failed: {e}")
 
-        if cv2.waitKey(1) & 0xFF == ord("q"):
+        key = cv2.waitKey(1) & 0xFF
+        if key == ord("q"):
             break
+        if key == ord("r"):
+            log_info("Re-selecting windows (press Ctrl+C in picker to cancel)...")
+            select_windows(gaming_ref, study_ref)
+            if hwnd_is_valid(gaming_ref.hwnd) and hwnd_is_valid(study_ref.hwnd):
+                log_ok("Windows re-selected successfully.")
+            else:
+                log_err("Re-selection incomplete — some windows not found.")
+            last_known_windows = set(hwnd for hwnd, _ in list_visible_windows())
 
     cap.release()
     try:
