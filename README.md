@@ -12,3 +12,19 @@ I made this for gaming while also studying when getting bored whole studying, I 
 
 
 #Thers a lot spelling mistake pls compromise!!
+
+### Bill of Materials (BOM)
+
+| Item # | Description | Qty | Estimated Unit Price (INR) | Primary Function in Project |
+| :--- | :--- | :---: | :---: | :--- |
+| **1** | [ESP32 30-Pin CP2102 Development Board](https://quartzcomponents.com/products/esp32-30-pin-development-board-with-wi-fi-and-bluetooth?variant=45080070455530) | 1 | ~₹220 – ₹260 | Microcontroller; provides Wi-Fi connectivity and controls signal logic |
+| **2** | [HLK-LD2410 24GHz Human Presence Radar Sensor](https://quartzcomponents.com/products/hi-link-hlk-ld2410-24ghz-human-presence-body-induction-distance-detection-radar-sensor-module?variant=44978501386474) | 1 | ~₹200 – ₹250 | Detects motion/presence and triggers the digital output signal |
+| **3** | [Female to Female Jumper Wires (Set of 40)](https://quartzcomponents.com/products/female-to-female-connecting-wires-jumper-wires-set-of-40?variant=45062849593578) | 1 | ~₹35 – ₹50 | Connects radar sensor pins (`VCC`, `GND`, `OUT`) directly to the ESP32 |
+| **4** | [Small Solderless Breadboard (400 Points)](https://quartzcomponents.com/products/small-breadboard-mini-solderless-board?variant=33254289539207) | 1 | ~₹40 – ₹60 | Prototyping base for secure mounting and wire management |
+
+---
+
+### Additional Items Needed (Not in Cart)
+
+* **Micro-USB Data Cable:** Needed to flash code from your PC to the ESP32 and supply power during operation.
+* **5V USB Power Adapter / PC Port:** To power the ESP32 setup continuously.
