@@ -28,3 +28,12 @@ I made this for gaming while also studying when getting bored whole studying, I 
 
 * **Micro-USB Data Cable:** Needed to flash code from your PC to the ESP32 and supply power during operation.
 * **5V USB Power Adapter / PC Port:** To power the ESP32 setup continuously.
+
+IMages!! :D
+<img width="1920" height="1080" alt="Screenshot (40)" src="https://github.com/user-attachments/assets/3e16a2b7-3cbe-4d8b-a399-81c9bdbfe149" />
+
+<img width="1920" height="1080" alt="Screenshot (39)" src="https://github.com/user-attachments/assets/22ea8811-9a19-466c-ad6e-ba780ba5371b" />
+<img width="1920" height="1080" alt="Screenshot (38)" src="https://github.com/user-attachments/assets/7229babf-e7eb-4b5a-9602-06605ac33d15" />
+<img width="1920" height="1080" alt="Screenshot (37)" src="https://github.com/user-attachments/assets/86db732b-5a13-4e4e-a691-088e7993e077" />
+
+
