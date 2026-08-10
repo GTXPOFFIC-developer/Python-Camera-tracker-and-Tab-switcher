@@ -9,6 +9,7 @@ No automatic gaming tab switching - you switch manually, then it detects.
 from __future__ import annotations
 
 import sys
+import os
 import time
 import ctypes
 import traceback
@@ -31,11 +32,17 @@ CAMERA_H: int = 480
 FPS_SMOOTHING: float = 0.9
 
 ALERT_ZONE: tuple[float, float, float, float] = (0.0, 0.7, 1.0, 1.0)
+ZONE_FILE: str = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                              "alert_zone.txt")
 
-MIN_CONTOUR_AREA: int = 300
-MORPH_KERNEL: tuple[int, int] = (3, 3)
-MOTION_PIXELS_TRIGGER: int = 200
+WINDOW_TITLE: str = "Motion Switcher"
+ZONE_HIGHLIGHT_ALPHA: float = 0.2
+
+MIN_CONTOUR_AREA: int = 200
+MORPH_KERNEL: tuple[int, int] = (5, 5)
+MOTION_PIXELS_TRIGGER: int = 150
 MOTION_PIXELS_CLEAR: int = 50
+TRIGGER_FRAMES: int = 3
 
 SWITCH_COOLDOWN: float = 0.3
 RETURN_DELAY: float = 2.0
@@ -425,14 +432,10 @@ def _build_windows_list(groups: dict[int, list[tuple[int, str]]]) -> list[tuple[
     return flat
 
 
-def select_windows(gaming_ref: WindowRef, study_ref: WindowRef) -> None:
-    groups = get_windows_by_desktop()
-    windows = _build_windows_list(groups)
-    if not windows:
-        log_err("No visible windows found.")
-        sys.exit(1)
-
-    print("\n=== Open windows (by virtual desktop) ===")
+def _print_windows(groups: dict[int, list[tuple[int, str]]],
+                   windows: list[tuple[int, str]]) -> None:
+    print("\n" + "=" * 60)
+    print("=== Open windows (by virtual desktop) ===")
     idx = 0
     for dnum in sorted(groups):
         print(f"  --- Desktop {dnum} ---")
@@ -441,32 +444,79 @@ def select_windows(gaming_ref: WindowRef, study_ref: WindowRef) -> None:
             idx += 1
     print(f"\n[*] Default gaming = {GAMING_WINDOW_TITLE}")
     print(f"[*] Default study  = {STUDY_WINDOW_TITLE}")
+    print("[*] Live: windows opening/closing refresh this list automatically.")
+    print("[*] Type index + Enter. Enter alone = default. 'q' = cancel.")
 
-    def pick(prompt: str, default: str) -> int:
-        s = input(prompt).strip()
-        if s == "":
-            for i, (_, title) in enumerate(windows):
-                if default.lower() in title.lower():
-                    return i
-            return -1
-        if s.isdigit() and 0 <= int(s) < len(windows):
-            return int(s)
-        return -1
 
-    gi = pick("Select GAMING window number (Enter=default): ", GAMING_WINDOW_TITLE)
-    si = pick("Select STUDY window number (Enter=default): ", STUDY_WINDOW_TITLE)
+def _live_pick(prompt: str, default: str) -> Optional[int]:
+    import msvcrt
+    buf = ""
+    last_buf = ""
+    last_sig: Optional[tuple] = None
+    print(f"\n--- {prompt} ---")
+    while True:
+        groups = get_windows_by_desktop()
+        windows = _build_windows_list(groups)
+        sig = tuple(hwnd for hwnd, _ in windows)
+        if sig != last_sig:
+            if last_sig is not None:
+                for hwnd in set(sig) - set(last_sig):
+                    try:
+                        t = win32gui.GetWindowText(hwnd)
+                        if t.strip():
+                            print(f"[+] New window detected: {t}")
+                    except Exception:
+                        pass
+            _print_windows(groups, windows)
+            last_sig = sig
+        if buf != last_buf:
+            if buf:
+                print(f">> {prompt}: {buf}  (Enter to confirm)")
+            else:
+                print(f">> {prompt}: (Enter = default)")
+            last_buf = buf
+        if msvcrt.kbhit():
+            k = msvcrt.getwch()
+            if k == "\r":
+                if buf == "":
+                    for hwnd, t in windows:
+                        if default.lower() in t.lower():
+                            return hwnd
+                    return None
+                try:
+                    n = int(buf)
+                    if 0 <= n < len(windows):
+                        return windows[n][0]
+                except ValueError:
+                    pass
+                buf = ""
+            elif k in "qQ":
+                return None
+            elif k == "\b":
+                buf = buf[:-1]
+            elif k.isdigit():
+                buf += k
+        time.sleep(0.1)
 
-    if gi >= 0:
-        gaming_ref.title = windows[gi][1]
-        gaming_ref.hwnd = windows[gi][0]
-    else:
-        gaming_ref.hwnd = find_window_hwnd(GAMING_WINDOW_TITLE)
 
-    if si >= 0:
-        study_ref.title = windows[si][1]
-        study_ref.hwnd = windows[si][0]
-    else:
-        study_ref.hwnd = find_window_hwnd(STUDY_WINDOW_TITLE)
+def select_windows(gaming_ref: WindowRef, study_ref: WindowRef) -> None:
+    gh = _live_pick("Select GAMING window", GAMING_WINDOW_TITLE)
+    sh = _live_pick("Select STUDY window", STUDY_WINDOW_TITLE)
+    gh = gh or find_window_hwnd(GAMING_WINDOW_TITLE)
+    sh = sh or find_window_hwnd(STUDY_WINDOW_TITLE)
+
+    gaming_ref.hwnd = gh
+    study_ref.hwnd = sh
+    if gh:
+        try:
+            gaming_ref.title = win32gui.GetWindowText(gh) or gaming_ref.title
+        except Exception:
+            pass
+    if sh:
+        try:
+            study_ref.title = win32gui.GetWindowText(sh) or study_ref.title
+        except Exception:
+            pass
 
     for ref in (gaming_ref, study_ref):
         if ref.hwnd:
@@ -490,14 +540,19 @@ def select_windows(gaming_ref: WindowRef, study_ref: WindowRef) -> None:
 class MotionDetector:
     def __init__(self) -> None:
         self.fg = cv2.createBackgroundSubtractorMOG2(
-            history=500, varThreshold=16, detectShadows=True)
+            history=500, varThreshold=10, detectShadows=False)
+        self.clahe = cv2.createCLAHE(clipLimit=3.0, tileGridSize=(8, 8))
+        self.last_mask: Optional[np.ndarray] = None
 
     def _mask(self, frame: np.ndarray) -> np.ndarray:
-        fgmask = self.fg.apply(frame)
+        gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+        enhanced = self.clahe.apply(gray)
+        fgmask = self.fg.apply(enhanced)
         _, th = cv2.threshold(fgmask, 128, 255, cv2.THRESH_BINARY)
         kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, MORPH_KERNEL)
         th = cv2.morphologyEx(th, cv2.MORPH_OPEN, kernel)
         th = cv2.morphologyEx(th, cv2.MORPH_CLOSE, kernel)
+        self.last_mask = th
         return th
 
     def motion_area_in_zone(self, frame: np.ndarray,
@@ -527,7 +582,40 @@ class MotionDetector:
 # ---------------------------------------------------------------------------
 # Main loop
 # ---------------------------------------------------------------------------
+def _client_size(title: str) -> Optional[tuple[int, int]]:
+    hwnd = ctypes.windll.user32.FindWindowW(None, title)
+    if not hwnd:
+        return None
+    rect = ctypes.wintypes.RECT()
+    ctypes.windll.user32.GetClientRect(hwnd, ctypes.byref(rect))
+    return rect.right, rect.bottom
+
+
+def _save_zone(zone: list[int]) -> None:
+    try:
+        with open(ZONE_FILE, "w") as f:
+            f.write(f"{zone[0]} {zone[1]} {zone[2]} {zone[3]}")
+        log_ok(f"Alert zone saved to {ZONE_FILE}")
+    except Exception as e:
+        log_err(f"Failed to save zone: {e}")
+
+
+def _load_zone() -> Optional[list[int]]:
+    try:
+        with open(ZONE_FILE) as f:
+            vals = [int(v) for v in f.read().split()]
+        if len(vals) == 4:
+            log_info(f"Loaded alert zone from {ZONE_FILE}")
+            return vals
+    except OSError:
+        pass
+    except Exception as e:
+        log_err(f"Failed to load zone: {e}")
+    return None
+
+
 def main() -> None:
+    global MOTION_PIXELS_TRIGGER
     gaming_ref = WindowRef(title=GAMING_WINDOW_TITLE)
     study_ref = WindowRef(title=STUDY_WINDOW_TITLE)
 
@@ -549,19 +637,59 @@ def main() -> None:
 
     detector = MotionDetector()
 
-    h0, w0 = CAMERA_H, CAMERA_W
-    zx0, zy0, zx1, zy1 = [int(v * (w0 if i % 2 == 0 else h0))
-                          for i, v in enumerate(ALERT_ZONE)]
-
     WARMUP = 40
     log_info("Warming up camera (keep doorway clear)...")
+    h0 = w0 = 0
     for _ in range(WARMUP):
         ok, f = cap.read()
         if ok:
+            if w0 == 0:
+                h0, w0 = f.shape[:2]
             detector._mask(f)
     log_info("Warmup done.")
 
+    if w0 == 0:
+        h0, w0 = CAMERA_H, CAMERA_W
+
+    zone = _load_zone()
+    if zone is None:
+        zone = [int(v * (w0 if i % 2 == 0 else h0))
+                for i, v in enumerate(ALERT_ZONE)]
+    sel = {"drawing": False, "sx": 0, "sy": 0}
+
+    def _on_mouse(event: int, x: int, y: int, flags: int, param: object) -> None:
+        cw, ch = _client_size(WINDOW_TITLE) or (w0, h0)
+        sx = x * w0 // cw if cw else x
+        sy = y * h0 // ch if ch else y
+        sx = max(0, min(w0 - 1, sx))
+        sy = max(0, min(h0 - 1, sy))
+        if event == cv2.EVENT_LBUTTONDOWN:
+            sel["drawing"] = True
+            sel["sx"], sel["sy"] = sx, sy
+            zone[:] = [sx, sy, sx, sy]
+        elif event == cv2.EVENT_MOUSEMOVE and sel["drawing"]:
+            zone[2], zone[3] = sx, sy
+        elif event == cv2.EVENT_LBUTTONUP:
+            if sel["drawing"]:
+                sel["drawing"] = False
+                x0, y0 = min(sel["sx"], sx), min(sel["sy"], sy)
+                x1, y1 = max(sel["sx"], sx), max(sel["sy"], sy)
+                zone[:] = [x0, y0, x1, y1]
+                if (x1 - x0) >= 10 and (y1 - y0) >= 10:
+                    _save_zone(zone)
+                    log_ok(f"Alert zone set: {zone}")
+                else:
+                    log_warn("Zone too small, ignoring.")
+
+    cv2.namedWindow(WINDOW_TITLE)
+    cv2.setMouseCallback(WINDOW_TITLE, _on_mouse)
+
     state = STATE_SAFE
+    motion_frames = 0
+    debug = False
+    calibrating = False
+    cal_start = 0.0
+    cal_max = 0
     last_switch = 0.0
     clear_since: Optional[float] = None
     fps = 0.0
@@ -571,6 +699,7 @@ def main() -> None:
     last_known_windows: set[int] = set(hwnd for hwnd, _ in list_visible_windows())
 
     log_info("Running. Press 'q' to quit, 'r' to re-select windows.")
+    log_info("Drag a box in the preview window to set the alert zone.")
     log_info(f"States: {STATE_SAFE} -> {STATE_ALERT}")
     log_info(f"Manual gaming switch detected (no AUTO return).")
 
@@ -586,14 +715,41 @@ def main() -> None:
         if dt > 0:
             fps = fps * FPS_SMOOTHING + (1.0 / dt) * (1.0 - FPS_SMOOTHING)
 
+        zx0, zy0, zx1, zy1 = zone
         motion_px, boxes = detector.motion_area_in_zone(
             frame, (zx0, zy0, zx1, zy1))
 
+        overlay = frame.copy()
+        cv2.rectangle(overlay, (zx0, zy0), (zx1, zy1), (0, 0, 255), -1)
+        frame = cv2.addWeighted(overlay, ZONE_HIGHLIGHT_ALPHA, frame,
+                                1.0 - ZONE_HIGHLIGHT_ALPHA, 0)
         cv2.rectangle(frame, (zx0, zy0), (zx1, zy1), (0, 0, 255), 2)
-        cv2.putText(frame, "ALERT ZONE (doorway)", (zx0 + 5, zy0 + 15),
+        cv2.putText(frame, "ALERT ZONE (doorway) - drag to move", (zx0 + 5, zy0 + 15),
                     cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 0, 255), 1)
         for (bx0, by0, bx1, by1) in boxes:
             cv2.rectangle(frame, (bx0, by0), (bx1, by1), (255, 255, 0), 2)
+
+        if debug and detector.last_mask is not None:
+            m = detector.last_mask
+            mask_bgr = cv2.cvtColor(m, cv2.COLOR_GRAY2BGR)
+            mask_bgr[:, :, 0] = 0
+            mask_bgr[:, :, 2] = 0
+            frame = cv2.addWeighted(frame, 0.5, mask_bgr, 0.5, 0)
+
+        if calibrating:
+            if cal_start == 0.0:
+                cal_start = now
+            if motion_px > cal_max:
+                cal_max = motion_px
+            cv2.putText(frame, f"CALIBRATING - keep area clear ({max(0.0, 3.0 - (now - cal_start)):.1f}s)",
+                        (10, 165), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 0, 255), 2)
+            cv2.putText(frame, f"idle max: {cal_max}", (10, 190),
+                        cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 255, 255), 1)
+            if now - cal_start >= 3.0:
+                calibrating = False
+                cal_start = 0.0
+                MOTION_PIXELS_TRIGGER = max(cal_max * 2, 100)
+                log_ok(f"Calibrated: idle max {cal_max} px -> trigger {MOTION_PIXELS_TRIGGER} px")
 
         fg_title = ""
         try:
@@ -607,52 +763,56 @@ def main() -> None:
                     cv2.FONT_HERSHEY_SIMPLEX, 0.7, (255, 255, 0), 2)
         cv2.putText(frame, f"FG: {fg_title}", (10, 55),
                     cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 255, 0), 1)
-        cv2.putText(frame, f"motion px: {motion_px}", (10, 85),
+        cv2.putText(frame, f"motion px: {motion_px} / trig: {MOTION_PIXELS_TRIGGER}", (10, 85),
                     cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 255, 255), 1)
-        cv2.putText(frame, f"FPS: {fps:.1f}", (10, 110),
+        cv2.putText(frame, f"FPS: {fps:.1f}  frames: {motion_frames}/{TRIGGER_FRAMES}", (10, 110),
                     cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 255, 255), 1)
-        cv2.putText(frame, f"on gaming: {on_gaming}", (10, 135),
+        cv2.putText(frame, f"on gaming: {on_gaming}  dbg: {debug}", (10, 135),
                     cv2.FONT_HERSHEY_SIMPLEX, 0.5,
                     (0, 255, 0) if on_gaming else (255, 255, 255), 1)
 
         can_switch = (now - last_switch) >= SWITCH_COOLDOWN
 
-        if state == STATE_SAFE:
-            if motion_px >= MOTION_PIXELS_TRIGGER:
-                log_info(f"→ Motion detected ({motion_px} px). Entering ALERT state.")
-                state = STATE_ALERT
-                if can_switch:
-                    log_info("Attempting to switch to STUDY...")
-                    switch_to_desktop_of(study_ref.hwnd)
-                    if switch_to(study_ref, "STUDY"):
+        if not calibrating:
+            if state == STATE_SAFE:
+                if motion_px >= MOTION_PIXELS_TRIGGER:
+                    motion_frames += 1
+                else:
+                    motion_frames = 0
+                if motion_frames >= TRIGGER_FRAMES:
+                    log_info(f"→ Motion detected ({motion_px} px). Entering ALERT state.")
+                    state = STATE_ALERT
+                    motion_frames = 0
+                    if can_switch:
+                        log_info("Attempting to switch to STUDY...")
+                        switch_to_desktop_of(study_ref.hwnd)
+                        if switch_to(study_ref, "STUDY"):
+                            last_switch = now
+                    clear_since = None
+
+            elif state == STATE_ALERT:
+                if on_gaming and can_switch:
+                    log_info(f"User is on gaming window: {fg_title!r}")
+                    log_info("Switching back to GAMING...")
+                    if switch_to(gaming_ref, "GAMING"):
                         last_switch = now
-                clear_since = None
+                    state = STATE_SAFE
+                elif motion_px < MOTION_PIXELS_TRIGGER:
+                    if clear_since is None:
+                        clear_since = now
+                    elif (now - clear_since) >= RETURN_DELAY:
+                        log_info(f"Motion cleared for {RETURN_DELAY}s. Entering RETURNING state.")
+                        state = STATE_RETURNING
 
-        elif state == STATE_ALERT:
-            if on_gaming and can_switch:
-                log_info(f"User is on gaming window: {fg_title!r}")
-                log_info("Switching back to GAMING...")
-                if switch_to(gaming_ref, "GAMING"):
-                    last_switch = now
-                state = STATE_SAFE
-            elif motion_px < MOTION_PIXELS_TRIGGER:
-                if clear_since is None:
-                    clear_since = now
-                elif (now - clear_since) >= RETURN_DELAY:
-                    log_info(f"Motion cleared for {RETURN_DELAY}s. Entering RETURNING state.")
-                    state = STATE_RETURNING
-
-        elif state == STATE_RETURNING:
-            if on_gaming and can_switch:
-                log_info(f"User is on gaming window: {fg_title!r}")
-                log_info("Switching back to GAMING...")
-                if switch_to(gaming_ref, "GAMING"):
-                    last_switch = now
-                state = STATE_SAFE
-            elif motion_px < MOTION_PIXELS_TRIGGER:
-                state = STATE_SAFE
-
-        can_switch = (now - last_switch) >= SWITCH_COOLDOWN
+            elif state == STATE_RETURNING:
+                if on_gaming and can_switch:
+                    log_info(f"User is on gaming window: {fg_title!r}")
+                    log_info("Switching back to GAMING...")
+                    if switch_to(gaming_ref, "GAMING"):
+                        last_switch = now
+                    state = STATE_SAFE
+                elif motion_px < MOTION_PIXELS_TRIGGER:
+                    state = STATE_SAFE
 
         if now - last_window_scan > 3.0:
             last_window_scan = now
@@ -670,15 +830,30 @@ def main() -> None:
             last_known_windows = current_hwnds
 
         try:
-            cv2.imshow("Motion Switcher", frame)
+            cv2.imshow(WINDOW_TITLE, frame)
         except Exception as e:
             log_warn(f"imshow failed: {e}")
 
         key = cv2.waitKey(1) & 0xFF
         if key == ord("q"):
             break
+        if key == ord("d"):
+            debug = not debug
+            log_info(f"Debug mask overlay: {'ON' if debug else 'OFF'}")
+        if key == ord("c"):
+            if calibrating:
+                calibrating = False
+                cal_start = 0.0
+                log_warn("Calibration cancelled.")
+            elif state == STATE_SAFE:
+                calibrating = True
+                cal_start = 0.0
+                cal_max = 0
+                log_info("Calibrating - keep the alert zone clear for 3s...")
+            else:
+                log_warn("Calibrate only in SAFE state (wait for motion to clear).")
         if key == ord("r"):
-            log_info("Re-selecting windows (press Ctrl+C in picker to cancel)...")
+            log_info("Re-selecting windows (live picker, 'q' cancels)...")
             select_windows(gaming_ref, study_ref)
             if hwnd_is_valid(gaming_ref.hwnd) and hwnd_is_valid(study_ref.hwnd):
                 log_ok("Windows re-selected successfully.")
