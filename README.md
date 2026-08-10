@@ -9,6 +9,8 @@ Still a work in progress, so feedback and suggestions are welcome.
 
 and this time I updated a lot with instant camera switching and draggable alert zone with debug mode 
 I made this for gaming while also studying when getting bored whole studying, I just launch a game but my goffy ah reaction speed gets me caught so thats why I created this whenever my parent come rusihing or even sneaking it detects them and switches the Tab LOL!!
+______________________________________________________________________________________________________________________________________________________________________________________________________________________________
+second releas the Window Changer 3.0 with enhanced motion tracking and realtime refreshing for newley opened tabs and also added one new modes THE DEBUG MODE!!! which higlights the green area around or in the motion making body!!
 
 
 #Thers a lot spelling mistake pls compromise!!
