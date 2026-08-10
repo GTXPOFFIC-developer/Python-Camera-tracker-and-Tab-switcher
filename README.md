@@ -15,7 +15,7 @@ second releas the Window Changer 3.0 with enhanced motion tracking and realtime 
 
 #Thers a lot spelling mistake pls compromise!!
 
-### Bill of Materials (BOM)
+### Bill of Materials (BOM)Note* If u do not want to assemble the project just get a webcam dude
 
 | Item # | Description | Qty | Estimated Unit Price (INR) | Primary Function in Project |
 | :--- | :--- | :---: | :---: | :--- |
