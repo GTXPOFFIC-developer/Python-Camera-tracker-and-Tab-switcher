@@ -10,7 +10,7 @@ Still a work in progress, so feedback and suggestions are welcome.
 and this time I updated a lot with instant camera switching and draggable alert zone with debug mode 
 I made this for gaming while also studying when getting bored whole studying, I just launch a game but my goffy ah reaction speed gets me caught so thats why I created this whenever my parent come rusihing or even sneaking it detects them and switches the Tab LOL!!
 
-How to setup? *Note* make sure to download the latest version of python by clicking on this https://www.python.org/ftp/python/pymanager/python-manager-26.3.msix <br>
+### How to setup? *Note* make sure to download the latest version of python by clicking on this https://www.python.org/ftp/python/pymanager/python-manager-26.3.msix <br>
 **1)** download the required dependiecies by running pip install -r requirements.txt in the projects directory<br>
 **2)** Plug ur webcam in ur PC <br>
 **3)** Double click the motion_switcher.py or run python motion_switcher.py in the directory<br>
