@@ -12,7 +12,7 @@ I made this for gaming while also studying when getting bored whole studying, I 
 
 How to setup? *Note* make sure to download the latest version of python by clicking on this https://www.python.org/ftp/python/pymanager/python-manager-26.3.msix
 **1)** download the required dependiecies by running pip install -r requirements.txt in the projects directory
-**2)** Plug ur webcam in ur PC
+**2)** Plug ur webcam in ur PC <br>
 **3)** Double click the motion_switcher.py or run python motion_switcher.py in the directory
 **4)** select ur gamin window number backspace to delete numbers
 **5)** Select ur study window number Backspace to delete numbers
